@@ -1476,7 +1476,7 @@ export class GhostNodeRuntimeBroker {
    * 只返回进程计数、入口相对路径与启动闸状态，绝不含凭证、环境变量或宿主绝对路径。
    */
   getDiagnosticsSnapshot(): GhostNodeRuntimeDiagnosticsSnapshot {
-    const byGhost: Record<string, GhostNodePluginRuntimeDiagnostics> = {};
+    const byGhost: Record<string, GhostNodePluginRuntimeDiagnostics> = Object.create(null);
     const ensure = (ghostId: string): GhostNodePluginRuntimeDiagnostics => {
       let item = byGhost[ghostId];
       if (!item) {
@@ -1493,13 +1493,13 @@ export class GhostNodeRuntimeBroker {
       return item;
     };
     for (const [key, entry] of this.workers) {
-      const sep = key.indexOf('\0');
+      const sep = key.indexOf('::');
       const ghostId = sep >= 0 ? key.slice(0, sep) : GhostNodeRuntimeBroker.instanceId(entry.ghost);
       const item = ensure(ghostId);
       if (!item.workerEntries.includes(entry.entryRel)) item.workerEntries.push(entry.entryRel);
     }
     for (const key of this.startingWorkers.keys()) {
-      const sep = key.indexOf('\0');
+      const sep = key.indexOf('::');
       if (sep <= 0) continue;
       const ghostId = key.slice(0, sep);
       const entryRel = key.slice(sep + 1);

@@ -135,9 +135,9 @@ describe('hostDiagnosticsCore', () => {
     const secretApiKey = 'sk-ant-api03-secretvalue1234567890abcdef';
     const mainLog = [
       '[2026-12-01T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2',
-      `[2026-12-01T10:01:00.000+13:00] [WARN ] [cindy-brain/node] ghost harness spawn rejected key=${secretApiKey} email=alice@example.com path=/Users/dash/Code/Cindy`,
+      `[2026-12-01T10:01:00.000+13:00] [WARN ] [device-link:execution-diagnostics] ghost harness spawn rejected key=${secretApiKey} email=alice@example.com path=/Users/dash/Code/Cindy`,
       '  continuation line Authorization: Bearer supersecrettokenvalue12345',
-      '[2026-12-01T10:02:00.000+13:00] [ERROR] [remote-agent] tunnel disconnected',
+      '[2026-12-01T10:02:00.000+13:00] [ERROR] [device-link:execution-diagnostics] tunnel disconnected',
       '',
     ].join('\n');
     await fs.writeFile(path.join(logDir, 'main-2026-12-01.log'), mainLog, 'utf8');
@@ -171,10 +171,10 @@ describe('hostDiagnosticsCore', () => {
     // scope 前缀过滤与非法日期拒绝。
     const byScope = await readHostMainLogTail(
       { getLogDir: () => logDir, homeDir: '/Users/dash', now: () => Date.parse('2026-12-01T11:00:00+13:00') },
-      { scope: 'cindy-brain' },
+      { scope: 'device-link' },
     );
     expect(byScope.ok).toBe(true);
-    if (byScope.ok) expect(byScope.entries.map((e) => e.scope)).toEqual(['cindy-brain/node']);
+    if (byScope.ok) expect(byScope.entries.map((e) => e.scope)).toEqual(['device-link:execution-diagnostics', 'device-link:execution-diagnostics']);
 
     const badDate = await readHostMainLogTail({ getLogDir: () => logDir }, { date: '../etc/passwd' });
     expect(badDate).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
@@ -186,7 +186,7 @@ describe('cross-machine host diagnostics over session handoff channel', () => {
     const logDir = await makeTempDir();
     await fs.writeFile(
       path.join(logDir, 'main-2026-12-01.log'),
-      '[2026-12-01T10:05:00.000+13:00] [WARN ] [cindy-brain] stopAndWait timed out\n',
+      '[2026-12-01T10:05:00.000+13:00] [WARN ] [device-link:execution-diagnostics] stopAndWait timed out\n',
       'utf8',
     );
     setRemoteBotSessionLookup(async () => 'ordinary');
@@ -259,7 +259,7 @@ describe('cross-machine host diagnostics over session handoff channel', () => {
     expect(pluginsRes).toMatchObject({ ok: true, scope: 'remote', deviceId: 'dev-remote' });
     expect((pluginsRes.plugins as Array<{ id: string }>)[0].id).toBe('cindy-antigravity-acp');
 
-    const logsRes = await client.readHostLogs('dev-remote', { scope: 'cindy-brain' });
+    const logsRes = await client.readHostLogs('dev-remote', { scope: 'device-link' });
     expect(logsRes).toMatchObject({ ok: true, scope: 'remote', deviceId: 'dev-remote', returnedCount: 1 });
 
     // 共享任务对端被通道边界直接拒绝。

@@ -41,14 +41,26 @@ function normalizeTargetSessionFilter(targetSessionId: string | undefined): stri
   return bare || null;
 }
 
+function targetSessionMatches(raw: string, targetSessionId: string | undefined): boolean {
+  const requested = targetSessionId?.trim() ?? '';
+  if (!requested) return true;
+  const rawBare = normalizeTargetSessionFilter(raw);
+  const requestedBare = normalizeTargetSessionFilter(requested);
+  if (!rawBare || !requestedBare || rawBare !== requestedBare) return false;
+  // A qualified request must remain scoped to the named computer. Bare requests
+  // intentionally match the qualified remote value after readOnDevices prefixes it.
+  const requestedDevice = requested.includes('::') ? requested.slice(0, requested.indexOf('::')).trim() : null;
+  const rawDevice = raw.includes('::') ? raw.slice(0, raw.indexOf('::')).trim() : null;
+  return !requestedDevice || requestedDevice === rawDevice;
+}
+
 export function filterSchedulesByTargetSession(rows: unknown, targetSessionId: string | undefined): unknown {
-  const needle = normalizeTargetSessionFilter(targetSessionId);
-  if (!needle || !Array.isArray(rows)) return rows;
+  if (!normalizeTargetSessionFilter(targetSessionId) || !Array.isArray(rows)) return rows;
   return rows.filter((row) => {
     if (!row || typeof row !== 'object') return false;
     const raw = (row as Record<string, unknown>).targetSessionId;
     if (typeof raw !== 'string') return false;
-    return raw === needle || raw === targetSessionId?.trim();
+    return targetSessionMatches(raw, targetSessionId);
   });
 }
 

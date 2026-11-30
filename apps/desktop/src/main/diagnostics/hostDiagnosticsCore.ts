@@ -13,6 +13,7 @@
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isAllowedScope } from '../log-upload/sourceAllowlist.js';
 
 import type { InstalledGhost } from '../../shared/ghost.js';
 import type { GhostRuntimeState } from '../cindy-brain/runtime/GhostRuntime.js';
@@ -287,8 +288,8 @@ export async function readHostMainLogTail(
     .map((name) => MAIN_LOG_FILE_RE.exec(name)?.[1] ?? null)
     .filter((date): date is string => date !== null)
     .sort()
-    .reverse()
-    .slice(0, MAX_AVAILABLE_DATES);
+    .reverse();
+  const listedDates = availableDates.slice(0, MAX_AVAILABLE_DATES);
 
   const today = todayDateKey(deps.now?.() ?? Date.now());
   const targetDate = options.date ?? (availableDates.includes(today) ? today : availableDates[0] ?? null);
@@ -297,7 +298,7 @@ export async function readHostMainLogTail(
       ok: true,
       file: null,
       date: targetDate,
-      availableDates,
+      availableDates: listedDates,
       totalMatched: 0,
       returnedCount: 0,
       truncated: false,
@@ -347,9 +348,12 @@ export async function readHostMainLogTail(
   const matched = parsed.filter((entry) => {
     const rank = LEVEL_RANK[entry.level] ?? 2;
     if (rank < minRank) return false;
+    if (!isAllowedScope(entry.scope)) return false;
     if (scopeFilter) {
       const lowerScope = entry.scope.toLowerCase();
-      if (lowerScope !== scopeFilter && !lowerScope.startsWith(`${scopeFilter}/`)) return false;
+      if (lowerScope !== scopeFilter
+        && !lowerScope.startsWith(`${scopeFilter}/`)
+        && !lowerScope.startsWith(`${scopeFilter}:`)) return false;
     }
     if (queryFilter) {
       if (!entry.msg.toLowerCase().includes(queryFilter) && !entry.scope.toLowerCase().includes(queryFilter)) {
@@ -366,10 +370,11 @@ export async function readHostMainLogTail(
   const selected: HostLogTailEntry[] = [];
   let bytes = 0;
   let byteTruncated = false;
+  const responseBudget = MAX_RESPONSE_BYTES - 2048;
   for (let i = tailSlice.length - 1; i >= 0; i -= 1) {
     const entry = tailSlice[i];
     const size = Buffer.byteLength(JSON.stringify(entry), 'utf8') + 1;
-    if (selected.length > 0 && bytes + size > MAX_RESPONSE_BYTES) {
+    if (selected.length > 0 && bytes + size > responseBudget) {
       byteTruncated = true;
       break;
     }
@@ -377,16 +382,22 @@ export async function readHostMainLogTail(
     bytes += size;
   }
   selected.reverse();
-
-  return {
+  const result: HostLogTailResult = {
     ok: true,
     file: fileName,
     date: targetDate,
-    availableDates,
+    availableDates: listedDates,
     totalMatched: matched.length,
     returnedCount: selected.length,
     truncated: !fromFileStart || matched.length > selected.length || byteTruncated,
     redacted: true,
     entries: selected,
   };
+  // Keep headroom for the MCP envelope and cross-machine scope/device metadata.
+  while (result.entries.length > 0 && Buffer.byteLength(JSON.stringify(result), 'utf8') > responseBudget) {
+    result.entries.shift();
+    result.returnedCount = result.entries.length;
+    result.truncated = true;
+  }
+  return result;
 }
