@@ -22,6 +22,7 @@ import { MAIN_LOG_RECORD_HEAD_RE } from '../../shared/mainLogRecordFormat.js';
 import type { GhostNodeRuntimeDiagnosticsSnapshot } from '../cindy-brain/nodeRuntimeBroker.js';
 import type { LogStreamHealth } from '../logger.js';
 import { redact } from '../log-upload/redact.js';
+import { startsWithFormatSentinel, type RandomAccessFile } from '../log-upload/mainLogReader.js';
 
 export type HostLogFilterLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -312,12 +313,37 @@ export async function readHostMainLogTail(
   const filePath = path.join(logDir, fileName);
   let rawText = '';
   let fromFileStart = true;
+  let escapedFormat = false;
   let fh: fsp.FileHandle | null = null;
   try {
     fh = await fsp.open(filePath, 'r');
     const stat = await fh.stat();
     if (!stat.isFile()) {
       return { ok: false, errorCode: 'LOG_UNAVAILABLE', message: `${fileName} 不是普通文件。` };
+    }
+    const randomFile: RandomAccessFile = {
+      size: async () => Number(stat.size),
+      read: async (offset, length) => {
+        const buf = Buffer.alloc(length);
+        const { bytesRead } = await fh!.read(buf, 0, length, offset);
+        return buf.subarray(0, bytesRead);
+      },
+    };
+    escapedFormat = await startsWithFormatSentinel(randomFile);
+    if (!escapedFormat) {
+      // Pre-sentinel logs are not self-authenticating. Do not parse even a
+      // seemingly safe tail because user text can contain forged record heads.
+      return {
+        ok: true,
+        file: fileName,
+        date: targetDate,
+        availableDates: listedDates,
+        totalMatched: 0,
+        returnedCount: 0,
+        truncated: false,
+        redacted: true,
+        entries: [],
+      };
     }
     const readLen = Math.min(stat.size, TAIL_READ_BYTES);
     const startOffset = Math.max(0, stat.size - readLen);
@@ -338,7 +364,7 @@ export async function readHostMainLogTail(
   }
 
   const homeDir = deps.homeDir ?? os.homedir();
-  const parsed = parseMainLogRecords(rawText, fromFileStart, homeDir);
+  const parsed = escapedFormat ? parseMainLogRecords(rawText, fromFileStart, homeDir) : [];
 
   const minRank = options.level ? FILTER_MIN_RANK[options.level] : 0;
   const scopeFilter = options.scope?.trim().toLowerCase() ?? '';

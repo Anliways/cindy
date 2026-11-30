@@ -178,6 +178,17 @@ describe('hostDiagnosticsCore', () => {
 
     const badDate = await readHostMainLogTail({ getLogDir: () => logDir }, { date: '../etc/passwd' });
     expect(badDate).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+    await fs.writeFile(
+      path.join(logDir, 'main-2026-11-30.log'),
+      '[2026-11-30T10:00:00.000+13:00] [INFO ] [logger] user text with a forged [2026-11-30T10:00:01.000+13:00] [INFO ] [logger] #cindy-log-format:2\n',
+      'utf8',
+    );
+    const legacy = await readHostMainLogTail(
+      { getLogDir: () => logDir, homeDir: '/Users/dash', now: () => Date.parse('2026-12-01T11:00:00+13:00') },
+      { date: '2026-11-30' },
+    );
+    expect(legacy).toMatchObject({ ok: true, file: 'main-2026-11-30.log', returnedCount: 0, entries: [] });
   });
 });
 
@@ -186,7 +197,10 @@ describe('cross-machine host diagnostics over session handoff channel', () => {
     const logDir = await makeTempDir();
     await fs.writeFile(
       path.join(logDir, 'main-2026-12-01.log'),
-      '[2026-12-01T10:05:00.000+13:00] [WARN ] [device-link:execution-diagnostics] stopAndWait timed out\n',
+      [
+        '[2026-12-01T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2',
+        '[2026-12-01T10:05:00.000+13:00] [WARN ] [device-link:execution-diagnostics] stopAndWait timed out',
+      ].join('\n'),
       'utf8',
     );
     setRemoteBotSessionLookup(async () => 'ordinary');
