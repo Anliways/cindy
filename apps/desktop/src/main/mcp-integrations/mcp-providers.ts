@@ -27,7 +27,7 @@ import { getGhostFsSlot, getGhostStorageService } from '../cindy-brain/index.js'
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
-import { findGhostForInstanceId, ghostEventSourceCandidates } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
 import { getPiKernelManager } from '../agent-binaries/index.js';
 import { PiKernelError } from '../agent-binaries/pi-kernel-manager.js';
@@ -115,7 +115,8 @@ import { readChannelToolScope } from '../im/shared/channelToolScope';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
 import { getSlackToolBridge } from '../hook-control/slackToolBridge.js';
-import { createLogger } from '../logger.js';
+import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
+import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
 import { getScheduler } from '../scheduler-host/index.desktop.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
@@ -188,6 +189,7 @@ import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { createRemoteSessionHandoff } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
+import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
 import { runSubscriptionUsageRequest } from './subscriptionUsageRemote.js';
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
 import { DeviceLinkError } from '@cindy/device-link';
@@ -333,6 +335,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         captureRequest: async (id, text, target) => (await import('../maker-ipc/register.js')).captureSessionAgentRequest(id, text, target),
         captureAccess: deps.historyRemote.captureAccess,
         resolveSender: remoteHandoffSender,
+        invoke: deps.invokeRemote,
+      })
+    : null;
+  const remoteHostDiagnostics = deps.historyRemote
+    ? createRemoteHostDiagnostics({
+        captureAccess: deps.historyRemote.captureAccess,
         invoke: deps.invokeRemote,
       })
     : null;
@@ -955,6 +963,64 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         }),
       },
       hostServices: createHostServiceToolExecutor(hostServiceCatalog, { pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId }),
+      hostDiagnostics: {
+        getPluginRuntimeStatus: async ({ device, pluginId }, context) => {
+          if (getPluginHostToolCaller()) {
+            return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '插件不能读取其他插件的运行态诊断。' };
+          }
+          return withAccountDataAccess(context.sessionId, async (assertCurrent) => {
+            await assertCurrent();
+            const targetDevice = device?.trim();
+            if (targetDevice && targetDevice !== 'local' && targetDevice !== getDeviceId()) {
+              if (!remoteHostDiagnostics) {
+                return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: '当前宿主不支持跨电脑只读诊断。', scope: 'remote', deviceId: targetDevice };
+              }
+              const res = await remoteHostDiagnostics.getPluginRuntimeStatus(targetDevice, pluginId);
+              await assertCurrent();
+              return res;
+            }
+            const res = await readPluginRuntimeDiagnostics({
+              runtime: 'desktop',
+              getAppVersion: () => app.getVersion(),
+              getLogDir,
+              getCurrentMainLogPath,
+              getMainLogHealth: () => getLogStreamHealth().main,
+              listInstalledGhosts: () => getGhostManager().list(),
+              getNodeDiagnostics: () => getGhostNodeRuntimeBroker().getDiagnosticsSnapshot(),
+              getRuntimeStates: getGhostRuntimeStates,
+            }, pluginId);
+            await assertCurrent();
+            return { ...res, scope: 'local' };
+          });
+        },
+        readHostLogs: async ({ device, date, lines, query, scope, level }, context) => {
+          if (getPluginHostToolCaller()) {
+            return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '插件不能读取宿主主日志。' };
+          }
+          return withAccountDataAccess(context.sessionId, async (assertCurrent) => {
+            await assertCurrent();
+            const targetDevice = device?.trim();
+            const logOptions = {
+              ...(date !== undefined ? { date } : {}),
+              ...(lines !== undefined ? { lines } : {}),
+              ...(query !== undefined ? { query } : {}),
+              ...(scope !== undefined ? { scope } : {}),
+              ...(level !== undefined ? { level } : {}),
+            };
+            if (targetDevice && targetDevice !== 'local' && targetDevice !== getDeviceId()) {
+              if (!remoteHostDiagnostics) {
+                return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: '当前宿主不支持跨电脑只读诊断。', scope: 'remote', deviceId: targetDevice };
+              }
+              const res = await remoteHostDiagnostics.readHostLogs(targetDevice, logOptions);
+              await assertCurrent();
+              return res;
+            }
+            const res = await readHostMainLogTail({ getLogDir }, logOptions);
+            await assertCurrent();
+            return { ...res, scope: 'local' };
+          });
+        },
+      },
       files: createFileToolExecutor(getGhostFsSlot, getPluginHostToolCaller),
       storage: createStorageToolExecutor(getGhostStorageService, getPluginHostToolCaller),
       terminal: createTerminalToolExecutor({ service: getDesktopHostTerminalService(), owner: getActiveDataOwnerPushStamp,

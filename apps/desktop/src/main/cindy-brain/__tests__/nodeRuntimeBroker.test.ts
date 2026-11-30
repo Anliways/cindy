@@ -3853,6 +3853,22 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       broker.whenProcessesExited('node-ghost', immediate);
       expect(immediate).toHaveBeenCalledTimes(1);
       await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
+
+      // Enriched error & diagnostics snapshot expose ghostId/harness and harnessSpawnBlocked accurately.
+      const snapRunning = broker.getDiagnosticsSnapshot();
+      expect(snapRunning.destroyed).toBe(false);
+      expect(snapRunning.byGhost['node-ghost']).toMatchObject({
+        harnessProcessCount: 1,
+        harnessSpawnBlocked: false,
+      });
+      broker.stop('node-ghost');
+      expect(broker.getDiagnosticsSnapshot().byGhost['node-ghost']).toMatchObject({
+        harnessSpawnBlocked: true,
+        stopped: true,
+      });
+      await expect(broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true })).rejects.toThrow(
+        /The plugin is stopping or updating; try again after it is enabled.*ghostId=node-ghost.*harness=dsh.*remoteWorkspace=true/,
+      );
     } finally {
       broker.destroyAll();
       vi.useRealTimers();
