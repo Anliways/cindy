@@ -6,23 +6,25 @@
  *     页面运行态、Node Worker 入口、执行引擎进程数与启动闸状态（`harnessSpawnBlocked`），
  *     以及当前主日志目录与活跃主日志路径；绝不返回凭证、环境变量或插件私密数据。
  *  2. `readHostMainLogTail`：只读取 `logDir` 下的 `main-<YYYY-MM-DD>.log` 尾部有界窗口
- *     （绝不碰 `sessions/**`、`agent-*.ndjson` 或 `*cc-debug.raw.log`），每条记录先经
+ *     （绝不碰 `sessions/**`、`agent-*.ndjson` 或 `*cc-debug.raw.log`），直接复用
+ *     `log-upload/mainLogReader.ts` 的文件级格式哨兵校验、续行边界校验、来源白名单与
  *     `log-upload/redact.ts` 脱敏后再按 query/scope/level 过滤与截断，杜绝敏感信息外泄
  *     与 query 探测脱敏明文的侧信道。
  */
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isAllowedScope } from '../log-upload/sourceAllowlist.js';
 
 import type { InstalledGhost } from '../../shared/ghost.js';
 import type { GhostRuntimeState } from '../cindy-brain/runtime/GhostRuntime.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
-import { MAIN_LOG_RECORD_HEAD_RE } from '../../shared/mainLogRecordFormat.js';
 import type { GhostNodeRuntimeDiagnosticsSnapshot } from '../cindy-brain/nodeRuntimeBroker.js';
 import type { LogStreamHealth } from '../logger.js';
-import { redact } from '../log-upload/redact.js';
-import { startsWithFormatSentinel, type RandomAccessFile } from '../log-upload/mainLogReader.js';
+import {
+  parseMainLogText,
+  startsWithFormatSentinel,
+  type RandomAccessFile,
+} from '../log-upload/mainLogReader.js';
 
 export type HostLogFilterLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -116,7 +118,6 @@ const MAIN_LOG_FILE_RE = /^main-(\d{4}-\d{2}-\d{2})\.log$/;
 const DEFAULT_LINES = 80;
 const MAX_LINES = 200;
 const TAIL_READ_BYTES = 512 * 1024;
-const MAX_ENTRY_MSG_CHARS = 1500;
 const MAX_RESPONSE_BYTES = 32 * 1024;
 const MAX_AVAILABLE_DATES = 14;
 
@@ -162,7 +163,10 @@ export async function readPluginRuntimeDiagnostics(
         || name.toLowerCase().includes(needle);
       if (!hit) continue;
     }
-    const runtime = broker?.byGhost[instanceId] ?? {
+    const byGhost = broker?.byGhost;
+    const runtime = (byGhost && Object.prototype.hasOwnProperty.call(byGhost, instanceId)
+      ? byGhost[instanceId]
+      : undefined) ?? {
       workerEntries: [],
       startingWorkerEntries: [],
       harnessProcessCount: 0,
@@ -173,7 +177,11 @@ export async function readPluginRuntimeDiagnostics(
     const harnesses = (ghost.manifest.harnesses ?? [])
       .map((item) => item?.id)
       .filter((item): item is string => typeof item === 'string' && item.length > 0);
-    const page = pageStates[instanceId] ?? pageStates[id] ?? null;
+    const page = (Object.prototype.hasOwnProperty.call(pageStates, instanceId)
+      ? pageStates[instanceId]
+      : undefined)
+      ?? (Object.prototype.hasOwnProperty.call(pageStates, id) ? pageStates[id] : undefined)
+      ?? null;
     plugins.push({
       id,
       instanceId,
@@ -212,54 +220,6 @@ export async function readPluginRuntimeDiagnostics(
     brokerDestroyed: broker?.destroyed ?? false,
     plugins,
   };
-}
-
-function parseMainLogRecords(
-  rawText: string,
-  fromFileStart: boolean,
-  homeDir: string,
-): HostLogTailEntry[] {
-  const entries: HostLogTailEntry[] = [];
-  let pending: { ts: string; level: string; scope: string; lines: string[] } | null = null;
-
-  const flush = (): void => {
-    if (!pending) return;
-    const current = pending;
-    pending = null;
-    const rawMsg = current.lines.join('\n').trimEnd();
-    const redactedMsg = redact(rawMsg, homeDir);
-    const boundedMsg = redactedMsg.length > MAX_ENTRY_MSG_CHARS
-      ? `${redactedMsg.slice(0, MAX_ENTRY_MSG_CHARS)}…(truncated, ${redactedMsg.length} chars)`
-      : redactedMsg;
-    entries.push({
-      ts: current.ts,
-      level: current.level.trim().toUpperCase(),
-      scope: current.scope,
-      msg: boundedMsg,
-    });
-  };
-
-  const lines = rawText.split('\n');
-  for (let i = 0; i < lines.length; i += 1) {
-    if (i === 0 && !fromFileStart) continue;
-    const line = lines[i].replace(/\r$/, '');
-    const head = MAIN_LOG_RECORD_HEAD_RE.exec(line);
-    if (head) {
-      flush();
-      pending = {
-        ts: head[1],
-        level: head[2],
-        scope: head[3],
-        lines: [line.slice(head[0].length)],
-      };
-      continue;
-    }
-    if (pending && line.length > 0) {
-      pending.lines.push(line);
-    }
-  }
-  flush();
-  return entries;
 }
 
 export async function readHostMainLogTail(
@@ -364,17 +324,27 @@ export async function readHostMainLogTail(
   }
 
   const homeDir = deps.homeDir ?? os.homedir();
-  const parsed = escapedFormat ? parseMainLogRecords(rawText, fromFileStart, homeDir) : [];
+  const parsedResult = parseMainLogText(rawText, {
+    fromFileStart,
+    escapedFormat,
+    windowEndsAtEof: true,
+    homeDir,
+  });
+  const parsed: HostLogTailEntry[] = parsedResult.records.map((record) => ({
+    ts: record.ts,
+    level: record.level.trim().toUpperCase(),
+    scope: record.scope,
+    msg: record.msg.trimEnd(),
+  }));
 
   const minRank = options.level ? FILTER_MIN_RANK[options.level] : 0;
   const scopeFilter = options.scope?.trim().toLowerCase() ?? '';
   const queryFilter = options.query?.trim().toLowerCase() ?? '';
 
-  // 在已脱敏记录上过滤，避免通过 query 逐字符探测被脱敏的密钥字节。
+  // 在已通过格式校验、来源白名单与脱敏的记录上过滤，避免通过 query 逐字符探测被脱敏的密钥字节。
   const matched = parsed.filter((entry) => {
     const rank = LEVEL_RANK[entry.level] ?? 2;
     if (rank < minRank) return false;
-    if (!isAllowedScope(entry.scope)) return false;
     if (scopeFilter) {
       const lowerScope = entry.scope.toLowerCase();
       if (lowerScope !== scopeFilter
@@ -415,7 +385,7 @@ export async function readHostMainLogTail(
     availableDates: listedDates,
     totalMatched: matched.length,
     returnedCount: selected.length,
-    truncated: !fromFileStart || matched.length > selected.length || byteTruncated,
+    truncated: !fromFileStart || parsedResult.stoppedAtFormatViolation || matched.length > selected.length || byteTruncated,
     redacted: true,
     entries: selected,
   };

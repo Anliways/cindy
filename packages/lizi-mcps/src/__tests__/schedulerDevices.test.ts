@@ -202,6 +202,38 @@ describe("cindy_scheduler cross-device routing", () => {
     expect(filterSchedulesByText(REMOTE, "sess-9")).toEqual([REMOTE[1]]);
   });
 
+  it("matches remote schedules for bare targetSessionId while keeping explicit device prefix scoped", async () => {
+    const s = setup();
+    const bare = parse(
+      await s.registry.call("schedule_list", {
+        device: "all",
+        targetSessionId: "sess-9",
+      }),
+    );
+    expect(bare.groups[0].data).toEqual([]);
+    expect(bare.groups[1].data).toEqual([
+      { ...REMOTE[1], targetSessionId: "mbp::sess-9" },
+    ]);
+
+    const scopedMatch = parse(
+      await s.registry.call("schedule_list", {
+        device: "mbp",
+        targetSessionId: "mbp::sess-9",
+      }),
+    );
+    expect(scopedMatch.groups[0].data).toEqual([
+      { ...REMOTE[1], targetSessionId: "mbp::sess-9" },
+    ]);
+
+    const scopedOther = parse(
+      await s.registry.call("schedule_list", {
+        device: "mbp",
+        targetSessionId: "other::sess-9",
+      }),
+    );
+    expect(scopedOther.groups[0].data).toEqual([]);
+  });
+
   it("reads one named computer and reports an unknown one", async () => {
     const s = setup();
     expect(

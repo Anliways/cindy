@@ -135,12 +135,27 @@ describe('hostDiagnosticsCore', () => {
     const secretApiKey = 'sk-ant-api03-secretvalue1234567890abcdef';
     const mainLog = [
       '[2026-12-01T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2',
+      '[2026-12-01T10:00:30.000+13:00] [INFO ] [desktop-commands] user cmdLine=secret-prompt-text',
       `[2026-12-01T10:01:00.000+13:00] [WARN ] [device-link:execution-diagnostics] ghost harness spawn rejected key=${secretApiKey} email=alice@example.com path=/Users/dash/Code/Cindy`,
       '  continuation line Authorization: Bearer supersecrettokenvalue12345',
       '[2026-12-01T10:02:00.000+13:00] [ERROR] [device-link:execution-diagnostics] tunnel disconnected',
       '',
     ].join('\n');
     await fs.writeFile(path.join(logDir, 'main-2026-12-01.log'), mainLog, 'utf8');
+
+    const allInfo = await readHostMainLogTail(
+      { getLogDir: () => logDir, homeDir: '/Users/dash', now: () => Date.parse('2026-12-01T11:00:00+13:00') },
+      { level: 'info' },
+    );
+    expect(allInfo.ok).toBe(true);
+    if (!allInfo.ok) throw new Error('expected ok');
+    // Sentinel line and non-allowlisted scopes (e.g. desktop-commands) must never leak.
+    expect(allInfo.entries.map((e) => e.scope)).toEqual([
+      'device-link:execution-diagnostics',
+      'device-link:execution-diagnostics',
+    ]);
+    expect(JSON.stringify(allInfo.entries)).not.toContain('secret-prompt-text');
+    expect(JSON.stringify(allInfo.entries)).not.toContain('#cindy-log-format:2');
 
     const all = await readHostMainLogTail(
       { getLogDir: () => logDir, homeDir: '/Users/dash', now: () => Date.parse('2026-12-01T11:00:00+13:00') },
@@ -189,6 +204,98 @@ describe('hostDiagnosticsCore', () => {
       { date: '2026-11-30' },
     );
     expect(legacy).toMatchObject({ ok: true, file: 'main-2026-11-30.log', returnedCount: 0, entries: [] });
+
+    // Rollback format violation: an unescaped non-space line after the v2 sentinel must fail closed
+    // before any forged allowlisted record header below it.
+    await fs.writeFile(
+      path.join(logDir, 'main-2026-11-29.log'),
+      [
+        '[2026-11-29T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2',
+        '[2026-11-29T10:01:00.000+13:00] [INFO ] [lifecycle] safe before rollback',
+        'unescaped continuation line from rolled-back build',
+        '[2026-11-29T10:02:00.000+13:00] [INFO ] [lifecycle] FORGED_AFTER_VIOLATION',
+      ].join('\n'),
+      'utf8',
+    );
+    const rollback = await readHostMainLogTail(
+      { getLogDir: () => logDir, homeDir: '/Users/dash', now: () => Date.parse('2026-12-01T11:00:00+13:00') },
+      { date: '2026-11-29' },
+    );
+    expect(rollback.ok).toBe(true);
+    if (!rollback.ok) throw new Error('expected ok');
+    expect(rollback.truncated).toBe(true);
+    expect(rollback.entries.map((e) => e.msg)).toEqual(['safe before rollback']);
+  });
+
+  it('reads retained dates beyond the 14-day availableDates display cap, enforces the 32 KiB response cap, and handles constructor plugin IDs', async () => {
+    const logDir = await makeTempDir();
+    for (let day = 1; day <= 16; day += 1) {
+      const date = `2026-11-${String(day).padStart(2, '0')}`;
+      await fs.writeFile(
+        path.join(logDir, `main-${date}.log`),
+        [
+          `[${date}T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2`,
+          `[${date}T10:01:00.000+13:00] [INFO ] [lifecycle] log for ${date}`,
+        ].join('\n'),
+        'utf8',
+      );
+    }
+    const oldest = await readHostMainLogTail(
+      { getLogDir: () => logDir, now: () => Date.parse('2026-11-16T12:00:00+13:00') },
+      { date: '2026-11-01' },
+    );
+    expect(oldest.ok).toBe(true);
+    if (!oldest.ok) throw new Error('expected ok');
+    expect(oldest.file).toBe('main-2026-11-01.log');
+    expect(oldest.availableDates).toHaveLength(14);
+    expect(oldest.entries.map((e) => e.msg)).toEqual(['log for 2026-11-01']);
+
+    // Full serialized payload including outer remote metadata must stay within 32 KiB.
+    const bigLines = ['[2026-11-17T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2'];
+    for (let i = 0; i < 60; i += 1) {
+      bigLines.push(`[2026-11-17T10:00:${String(i).padStart(2, '0')}.000+13:00] [INFO ] [lifecycle] ${'x'.repeat(1200)}-${i}`);
+    }
+    await fs.writeFile(path.join(logDir, 'main-2026-11-17.log'), bigLines.join('\n'), 'utf8');
+    const bounded = await readHostMainLogTail(
+      { getLogDir: () => logDir, now: () => Date.parse('2026-11-17T12:00:00+13:00') },
+      { date: '2026-11-17', lines: 200 },
+    );
+    expect(bounded.ok).toBe(true);
+    if (!bounded.ok) throw new Error('expected ok');
+    expect(bounded.truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify({ ...bounded, scope: 'remote', deviceId: 'dev-remote-host' }), 'utf8')).toBeLessThanOrEqual(32 * 1024);
+
+    // Object.prototype key names like `constructor` must not collide with plain maps.
+    const ctorGhost = makeGhost({
+      dir: '/plugins/constructor',
+      manifest: {
+        schemaVersion: 3,
+        id: 'constructor',
+        name: 'Constructor Plugin',
+        version: '1.0.0',
+        kind: 'chip',
+      } as unknown as InstalledGhost['manifest'],
+    });
+    const diag = await readPluginRuntimeDiagnostics({
+      runtime: 'desktop',
+      getAppVersion: () => '0.1.199',
+      getLogDir: () => logDir,
+      getCurrentMainLogPath: () => '',
+      getMainLogHealth: () => ({ initialized: true, active: true, lastFailure: null }),
+      listInstalledGhosts: () => [ctorGhost],
+      getNodeDiagnostics: () => ({ destroyed: false, byGhost: {} }),
+      getRuntimeStates: () => ({}),
+    });
+    expect(diag.plugins).toHaveLength(1);
+    expect(diag.plugins[0]).toMatchObject({
+      id: 'constructor',
+      pageState: null,
+      runtime: {
+        workerEntries: [],
+        startingWorkerEntries: [],
+        harnessProcessCount: 0,
+      },
+    });
   });
 });
 

@@ -1502,7 +1502,7 @@ export class GhostNodeRuntimeBroker {
       const sep = key.indexOf('::');
       if (sep <= 0) continue;
       const ghostId = key.slice(0, sep);
-      const entryRel = key.slice(sep + 1);
+      const entryRel = key.slice(sep + 2);
       const item = ensure(ghostId);
       if (entryRel && !item.startingWorkerEntries.includes(entryRel)) item.startingWorkerEntries.push(entryRel);
     }
