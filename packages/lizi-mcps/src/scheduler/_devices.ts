@@ -143,14 +143,14 @@ export async function readOnDevices(
   remote: {
     op: SchedulerRemoteOp;
     args: unknown[];
-    map?: (data: unknown) => unknown;
+    map?: (data: unknown, deviceId?: string) => unknown;
   },
   localExtras: Record<string, unknown> = {},
 ): Promise<SchedulerToolResult> {
   const map = remote.map ?? ((data: unknown) => data);
   const readLocal = async (): Promise<SchedulerRemoteResult> => {
     try {
-      return { ok: true, data: map(await local(deps.getScheduler())) };
+      return { ok: true, data: map(await local(deps.getScheduler()), "local") };
     } catch (err) {
       return { ok: false, ...classifySchedulerError(err) };
     }
@@ -216,6 +216,7 @@ export async function readOnDevices(
                           // 先加前缀再筛选：query 用 deviceId::sessionId 也能命中。
                           data: map(
                             qualifyRemoteSessionIds(r.data, target.deviceId),
+                            target.deviceId,
                           ),
                         }
                       : r,

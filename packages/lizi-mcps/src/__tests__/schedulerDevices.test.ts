@@ -23,7 +23,7 @@ import {
   type SchedulerRemoteDeps,
   type SchedulerRemoteResult,
 } from "../scheduler/index.js";
-import { filterSchedulesByText } from "../scheduler/list.js";
+import { filterSchedulesByTargetSession, filterSchedulesByText } from "../scheduler/list.js";
 
 const LOCAL = [
   {
@@ -232,6 +232,14 @@ describe("cindy_scheduler cross-device routing", () => {
       }),
     );
     expect(scopedOther.groups[0].data).toEqual([]);
+  });
+
+  it("matches the local schedule when all-device results qualify the local session id", async () => {
+    expect(filterSchedulesByTargetSession(
+      [{ id: "local", targetSessionId: "caller" }],
+      "macbook::caller",
+      "macbook",
+    )).toEqual([{ id: "local", targetSessionId: "caller" }]);
   });
 
   it("reads one named computer and reports an unknown one", async () => {
