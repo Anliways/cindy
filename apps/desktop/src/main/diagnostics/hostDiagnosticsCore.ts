@@ -5,7 +5,7 @@
  *  1. `readPluginRuntimeDiagnostics`：读取当前账号可见插件的启用/批准状态、
  *     页面运行态、Node Worker 入口、执行引擎进程数与启动闸状态（`harnessSpawnBlocked`），
  *     以及当前主日志目录与活跃主日志路径；绝不返回凭证、环境变量或插件私密数据。
- *  2. `readHostMainLogTail`：只读取 `logDir` 下的 `main-<YYYY-MM-DD>.log` 尾部有界窗口
+ *  2. `readHostMainLogTail`：只检查 `logDir` 下的 `main-<YYYY-MM-DD>.log`，返回有界尾部窗口
  *     （绝不碰 `sessions/**`、`agent-*.ndjson` 或 `*cc-debug.raw.log`），直接复用
  *     `log-upload/mainLogReader.ts` 的文件级格式哨兵校验、续行边界校验、来源白名单与
  *     `log-upload/redact.ts` 脱敏后再按 query/scope/level 过滤与截断，杜绝敏感信息外泄
@@ -20,9 +20,11 @@ import type { GhostRuntimeState } from '../cindy-brain/runtime/GhostRuntime.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import type { GhostNodeRuntimeDiagnosticsSnapshot } from '../cindy-brain/nodeRuntimeBroker.js';
 import type { LogStreamHealth } from '../logger.js';
+import { MAX_BYTES_PER_FILE } from '../log-upload/limits.js';
 import {
   parseMainLogText,
   startsWithFormatSentinel,
+  validateMainLogPrefix,
   type RandomAccessFile,
 } from '../log-upload/mainLogReader.js';
 
@@ -305,13 +307,26 @@ export async function readHostMainLogTail(
         entries: [],
       };
     }
+    if (stat.size > MAX_BYTES_PER_FILE) {
+      return { ok: false, errorCode: 'LOG_UNAVAILABLE', message: `${fileName} 超出日志格式校验的单文件读取上限。` };
+    }
     const readLen = Math.min(stat.size, TAIL_READ_BYTES);
-    const startOffset = Math.max(0, stat.size - readLen);
+    const startOffset = stat.size - readLen;
     fromFileStart = startOffset === 0;
-    if (readLen > 0) {
-      const buf = Buffer.allocUnsafe(readLen);
-      const { bytesRead } = await fh.read(buf, 0, readLen, startOffset);
-      rawText = buf.subarray(0, bytesRead).toString('utf8');
+    const tail = await randomFile.read(startOffset, readLen);
+    if (tail.length !== readLen) {
+      return { ok: false, errorCode: 'LOG_UNAVAILABLE', message: `${fileName} 在读取期间发生变化，请重试。` };
+    }
+
+    if (fromFileStart) {
+      rawText = tail.toString('utf8');
+    } else {
+      // The parser discards the first tail line. Validate it along with the
+      // prefix, since it can contain the first format violation itself.
+      const newline = tail.indexOf(10);
+      if (newline >= 0 && await validateMainLogPrefix(randomFile, startOffset + newline + 1)) {
+        rawText = tail.toString('utf8');
+      }
     }
   } catch (error) {
     return {

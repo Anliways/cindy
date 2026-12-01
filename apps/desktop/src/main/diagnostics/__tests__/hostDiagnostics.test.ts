@@ -227,6 +227,28 @@ describe('hostDiagnosticsCore', () => {
     expect(rollback.entries.map((e) => e.msg)).toEqual(['safe before rollback']);
   });
 
+  // PR #14276, unit: readHostMainLogTail must check the format before its
+  // tail window as well. Smaller fixtures never skip bytes; one long
+  // continuation puts the same recent record beyond that boundary.
+  it.each([true, false])('checks the skipped log prefix (valid=%s)', async (valid) => {
+    const logDir = await makeTempDir();
+    const date = '2026-11-28';
+    const mainLog = [
+      `[${date}T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2`,
+      `[${date}T10:00:01.000+13:00] [INFO ] [lifecycle] older record`,
+      `${valid ? ' ' : ''}${'x'.repeat(512 * 1024)}`,
+      `[${date}T10:00:02.000+13:00] [INFO ] [lifecycle] recent record`,
+      '',
+    ].join('\n');
+    await fs.writeFile(path.join(logDir, `main-${date}.log`), mainLog, 'utf8');
+
+    const result = await readHostMainLogTail({ getLogDir: () => logDir }, { date });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected ok');
+    expect(result.truncated).toBe(true);
+    expect(result.entries.map((entry) => entry.msg)).toEqual(valid ? ['recent record'] : []);
+  });
+
   it('reads retained dates beyond the 14-day availableDates display cap, enforces the 32 KiB response cap, and handles constructor plugin IDs', async () => {
     const logDir = await makeTempDir();
     for (let day = 1; day <= 16; day += 1) {

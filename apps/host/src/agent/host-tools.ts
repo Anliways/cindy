@@ -179,6 +179,7 @@ export function createHostToolService(options: Options) {
   const providers = createLiziMcpProviders({
     ...(options.scheduler ? { scheduler: {
       ...options.scheduler,
+      getLocalDeviceId: options.deviceId,
       describeUnsupportedReason: reason => scheduleRefusalLabel(reason, options.t),
       authorizeCall,
       withAccountDataAccess,

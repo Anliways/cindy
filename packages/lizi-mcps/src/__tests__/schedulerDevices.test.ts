@@ -23,7 +23,7 @@ import {
   type SchedulerRemoteDeps,
   type SchedulerRemoteResult,
 } from "../scheduler/index.js";
-import { filterSchedulesByTargetSession, filterSchedulesByText } from "../scheduler/list.js";
+import { filterSchedulesByText } from "../scheduler/list.js";
 
 const LOCAL = [
   {
@@ -65,6 +65,7 @@ function setup(
   opts: {
     remote?: boolean;
     listDevices?: () => Promise<SchedulerDevice[]>;
+    getLocalDeviceId?: () => string | null;
   } = {},
 ) {
   const scheduler = {
@@ -115,6 +116,7 @@ function setup(
   const registry = new SchedulerToolRegistry();
   const deps = {
     getScheduler: () => scheduler as unknown as Scheduler,
+    getLocalDeviceId: opts.getLocalDeviceId,
     ...(opts.remote === false ? {} : { remote }),
   };
   registerScheduleListTool(registry, deps);
@@ -234,13 +236,41 @@ describe("cindy_scheduler cross-device routing", () => {
     expect(scopedOther.groups[0].data).toEqual([]);
   });
 
-  it("matches the local schedule when all-device results qualify the local session id", async () => {
-    expect(filterSchedulesByTargetSession(
-      [{ id: "local", targetSessionId: "caller" }],
-      "macbook::caller",
-      "macbook",
-    )).toEqual([{ id: "local", targetSessionId: "caller" }]);
-  });
+  // PR #14276, unit: the schedule_list registry must map the local group
+  // using its device identity. The remote-only fixture missed a bare local
+  // binding and a remote binding with the same session ID.
+  it.each(["local", "self-device"])(
+    "matches qualified local bindings with local group ID %s",
+    async (localGroupId) => {
+      const listDevices = vi.fn(async () => [
+        { ...DEVICES[0], deviceId: localGroupId },
+        DEVICES[1],
+      ]);
+      const s = setup({ listDevices, getLocalDeviceId: () => "self-device" });
+      const localRow = { ...LOCAL[0], targetSessionId: "sess-9" };
+      s.scheduler.list.mockResolvedValue([localRow]);
+      const remoteRow = { ...REMOTE[1], targetSessionId: "mbp::sess-9" };
+
+      const direct = parse(await s.registry.call("schedule_list", {
+        targetSessionId: "self-device::sess-9",
+      }));
+      expect(direct).toMatchObject({ scope: "local", data: [localRow] });
+      expect(listDevices).not.toHaveBeenCalled();
+
+      for (const [targetSessionId, expected] of [
+        ["self-device::sess-9", [[localRow], []]],
+        ["local::sess-9", [[localRow], []]],
+        ["mbp::sess-9", [[], [remoteRow]]],
+        ["sess-9", [[localRow], [remoteRow]]],
+      ] as const) {
+        const result = parse(await s.registry.call("schedule_list", {
+          device: "all",
+          targetSessionId,
+        }));
+        expect(result.groups.map((group: { data: unknown }) => group.data)).toEqual(expected);
+      }
+    },
+  );
 
   it("reads one named computer and reports an unknown one", async () => {
     const s = setup();

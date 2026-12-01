@@ -33,34 +33,30 @@ export function filterSchedulesByText(rows: unknown, query: string | undefined):
   });
 }
 
-function normalizeTargetSessionFilter(targetSessionId: string | undefined): string | null {
-  const trimmed = targetSessionId?.trim();
-  if (!trimmed) return null;
-  const idx = trimmed.indexOf('::');
-  const bare = idx >= 0 ? trimmed.slice(idx + 2).trim() : trimmed;
-  return bare || null;
+function splitTargetSessionId(value: string): { deviceId: string | null; sessionId: string } {
+  const separator = value.indexOf('::');
+  return separator < 0
+    ? { deviceId: null, sessionId: value.trim() }
+    : { deviceId: value.slice(0, separator).trim(), sessionId: value.slice(separator + 2).trim() };
 }
 
-function targetSessionMatches(raw: string, targetSessionId: string | undefined, deviceId?: string): boolean {
-  const requested = targetSessionId?.trim() ?? '';
-  if (!requested) return true;
-  const rawBare = normalizeTargetSessionFilter(raw);
-  const requestedBare = normalizeTargetSessionFilter(requested);
-  if (!rawBare || !requestedBare || rawBare !== requestedBare) return false;
-  // A qualified request must remain scoped to the named computer. Bare requests
-  // intentionally match the qualified remote value after readOnDevices prefixes it.
-  const requestedDevice = requested.includes('::') ? requested.slice(0, requested.indexOf('::')).trim() : null;
-  const rawDevice = raw.includes('::') ? raw.slice(0, raw.indexOf('::')).trim() : deviceId ?? null;
-  return !requestedDevice || requestedDevice === rawDevice;
-}
-
-export function filterSchedulesByTargetSession(rows: unknown, targetSessionId: string | undefined, deviceId?: string): unknown {
-  if (!normalizeTargetSessionFilter(targetSessionId) || !Array.isArray(rows)) return rows;
+function filterSchedulesByTargetSession(
+  rows: unknown,
+  targetSessionId: string | undefined,
+  deviceIds: readonly string[],
+): unknown {
+  if (!targetSessionId?.trim() || !Array.isArray(rows)) return rows;
+  const requested = splitTargetSessionId(targetSessionId);
+  if (!requested.sessionId || (requested.deviceId !== null && !deviceIds.includes(requested.deviceId))) {
+    return [];
+  }
   return rows.filter((row) => {
     if (!row || typeof row !== 'object') return false;
     const raw = (row as Record<string, unknown>).targetSessionId;
     if (typeof raw !== 'string') return false;
-    return targetSessionMatches(raw, targetSessionId, deviceId);
+    const binding = splitTargetSessionId(raw);
+    return binding.sessionId === requested.sessionId
+      && (requested.deviceId === null || binding.deviceId === null || deviceIds.includes(binding.deviceId));
   });
 }
 
@@ -155,8 +151,8 @@ export function registerScheduleListTool(
         {
           op: 'list',
           args: [status ? { status } : undefined],
-          map: (rows, deviceId) => {
-            const byTarget = filterSchedulesByTargetSession(rows, targetSessionId, deviceId);
+          map: (rows, deviceIds) => {
+            const byTarget = filterSchedulesByTargetSession(rows, targetSessionId, deviceIds);
             const filtered = filterSchedulesByText(byTarget, query);
             return compact ? compactSchedules(filtered) : filtered;
           },
