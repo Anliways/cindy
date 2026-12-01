@@ -30,13 +30,11 @@ export function isClaudeProjectKeyExact(cwd: string): boolean {
   return cwd.replace(/[^a-zA-Z0-9]/g, '-').length <= PROJECT_KEY_MAX_LENGTH;
 }
 
-/** 判断 `<projectsRoot>/<dirName>` 是否对应给定的会话 cwd(覆盖 200 字符截断 + 私有 hash 形态)。 */
+/** 权限判定只接受可完整复算的项目键。截断前缀仅供转录查找。 */
 export function matchesClaudeProjectDirName(dirName: string, cwd: string): boolean {
   if (!dirName || !cwd) return false;
   const full = cwd.replace(/[^a-zA-Z0-9]/g, '-');
-  if (full.length <= PROJECT_KEY_MAX_LENGTH) return dirName === full;
-  const prefix = full.slice(0, PROJECT_KEY_MAX_LENGTH);
-  return dirName === prefix || (dirName.startsWith(`${prefix}-`) && dirName.length > prefix.length + 1);
+  return full.length <= PROJECT_KEY_MAX_LENGTH && dirName === full;
 }
 
 export interface ClaudeToolResultPathMatch {
@@ -52,7 +50,7 @@ export interface ClaudeToolResultPathMatch {
 /**
  * 识别属于指定 Claude 配置目录与项目 cwd 的 `tool-results` 溢出文件路径：
  *   `<claudeConfigDir>/projects/<projectKey>/<sdkSessionId>/tool-results/<file...>`
- * 仅做纯路径结构匹配(不含磁盘 realpath 校验)；实际读盘前调用方必须再做 realpath containment 检查。
+ * 仅匹配完整项目键与路径结构；读盘前必须再校验目录归属和文件的 realpath 边界。
  */
 export function parseClaudeToolResultPath(
   targetPath: string,

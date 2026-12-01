@@ -11,7 +11,7 @@
  *  - 只拦截 `POST /mcp/cindy_exec` 的 JSON-RPC 2.0 `tools/call`；
  *  - 只读：仅支持 `Read`，绝不在提供端执行 `Write`/`Edit`/`NotebookEdit`/`Bash`；
  *  - 严格隔离到**本任务自己的影子目录**对应的 `<projectKey>/<sessionDir>/tool-results/`，
- *    并经 `fsp.realpath` 校验目标真实路径严格落在 `tool-results` 真实目录内且为普通文件，
+ *    并经 `fsp.realpath` 校验结果目录归属、文件位于该目录内且为普通文件，
  *    拒绝任何 `..` 越界、符号链接逃逸、其他任务目录或非普通文件；
  *  - 若 `Bash` 命令引用了本任务的提供端 `tool-results` 路径，绝不本机执行命令，只返回明确错误
  *    引导模型改用 `Read` 工具读取，避免执行端 ENOENT 空转；
@@ -160,8 +160,16 @@ export function createProviderToolResultsInterceptor(
     let realDir: string;
     let realFile: string;
     try {
-      realDir = await fsp.realpath(matched.toolResultsDir);
-      realFile = await fsp.realpath(matched.resolvedPath);
+      const realConfigDir = await fsp.realpath(matched.configDir);
+      const expectedDir = path.join(realConfigDir, 'projects', matched.projectDirName, matched.sessionDirName, 'tool-results');
+      realDir = await fsp.realpath(expectedDir);
+      if (path.relative(expectedDir, realDir) !== '') {
+        return jsonRpcResponse(
+          call.id,
+          textResult('Access denied: the tool-results directory resolves outside its expected project location.', true),
+        );
+      }
+      realFile = await fsp.realpath(path.join(realDir, matched.relativeFile));
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === 'ENOENT' || code === 'ENOTDIR') {

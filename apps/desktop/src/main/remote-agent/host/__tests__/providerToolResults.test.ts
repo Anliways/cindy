@@ -85,6 +85,24 @@ describe('createProviderToolResultsInterceptor', () => {
     expect(body.result.content[0].text).not.toContain('line-four');
   });
 
+  // PR #14276, unit: the production interceptor must leave an unverifiable
+  // project key on the normal remote path, for both Read and Bash guidance.
+  it.each(['', '-private-hash'])('does not intercept truncated project keys with suffix %j', async (suffix) => {
+    const root = await makeTempDir();
+    const shadowDir = path.join(root, 'x'.repeat(201), 'task');
+    const configDir = path.join(root, 'claude-home');
+    const projectKey = sanitizeClaudeProjectKey(shadowDir) + suffix;
+    const filePath = path.join(configDir, 'projects', projectKey, 'sdk-sid', 'tool-results', 'output.txt');
+    const intercept = createProviderToolResultsInterceptor({
+      shadowDir,
+      getClaudeConfigDirs: () => [configDir],
+      isAuthorized: () => true,
+    });
+
+    expect(await intercept(mcpCallRequest('Read', { file_path: filePath }))).toBeNull();
+    expect(await intercept(mcpCallRequest('Bash', { command: `cat "${filePath}"` }))).toBeNull();
+  });
+
   it('rejects symlink escape outside tool-results and never intercepts sibling tasks, transcripts, writes, or unauthorized runs', async () => {
     const root = await makeTempDir();
     const shadowDir = path.join(root, 'runs', 'ctrl-a', 'session-1', 'fs', 'repo');
@@ -128,6 +146,14 @@ describe('createProviderToolResultsInterceptor', () => {
     };
     expect(escapeBody.result.isError).toBe(true);
     expect(escapeBody.result.content[0].text).not.toContain('TOP_SECRET_VALUE');
+
+    // The bucket itself must also stay anchored to the matched project.
+    const redirectedBucket = path.join(ownProjectDir, 'other-sdk-session', 'tool-results');
+    await fs.mkdir(path.dirname(redirectedBucket));
+    await fs.symlink(siblingToolResults, redirectedBucket, 'junction');
+    const redirected = await intercept(mcpCallRequest('Read', { file_path: path.join(redirectedBucket, 'other.txt') }));
+    expect(redirected).not.toBeNull();
+    expect(JSON.parse(redirected!.body!.toString('utf8')).result.isError).toBe(true);
 
     // 其他任务的 tool-results、会话 jsonl、路径穿越与 Write 工具绝不在提供端拦截。
     expect(await intercept(mcpCallRequest('Read', { file_path: siblingFile }))).toBeNull();
